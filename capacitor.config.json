@@ -1,0 +1,6 @@
+{
+  "appId": "sa.ibrand.warehousecount",
+  "appName": "جرد المخزن",
+  "webDir": "www",
+  "server": { "androidScheme": "https" }
+}
