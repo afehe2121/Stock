@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['index.html', 'capacitor.config.json', 'package.json', '.github/workflows/apk.yml']
+    paths: ['index.html', 'capacitor.config.json', 'package.json', '.github/workflows/apk.yml', 'icons/**']
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,6 +28,13 @@ jobs:
         run: |
           sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application#' android/app/src/main/AndroidManifest.xml
           grep -n "CAMERA" android/app/src/main/AndroidManifest.xml
+      - name: App icon
+        run: |
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d=${pair%%:*}; n=${pair##*:}
+            for f in ic_launcher ic_launcher_round ic_launcher_foreground; do cp icons/ic$n.png android/app/src/main/res/mipmap-$d/$f.png; done
+          done
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
       - name: Sync
         run: npx cap sync android
       - name: Build debug APK
