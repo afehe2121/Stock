@@ -15,4 +15,4 @@ jobs:
       - name: Deploy vita-upload
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy vita-upload --project-ref xpmphsnrsbngzgkvruzv
+        run: supabase functions deploy vita-upload --project-ref xpmphsnrsbngzgkvruzv --yes
