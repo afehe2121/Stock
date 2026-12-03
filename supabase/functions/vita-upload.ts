@@ -8,13 +8,13 @@ const CORS = {
   'access-control-allow-headers': 'authorization, apikey, content-type, x-client-info',
   'access-control-allow-methods': 'POST, OPTIONS',
 };
-const out = (o: unknown, s = 200) => new Response(JSON.stringify(typeof o === 'object' && o !== null ? { v: 'v24c', ...o } : o), { status: s, headers: { ...CORS, 'content-type': 'application/json' } });
+const out = (o: unknown, s = 200) => new Response(JSON.stringify(typeof o === 'object' && o !== null ? { v: VER, ...o } : o), { status: s, headers: { ...CORS, 'content-type': 'application/json' } });
 class Fail extends Error {}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // v24: 15s per Odoo call, so the whole run stays well under the Supabase wall-clock limit
 const T = () => AbortSignal.timeout(15000);
 // v24b: version marker - shows in the job result text so the tracking screen proves which version ran
-const VER = 'v24c';
+const VER = 'v28';
 
 function jar(res: Response, j: Record<string, string>) {
   const sc: string[] = (res.headers as any).getSetCookie ? (res.headers as any).getSetCookie() : [];
@@ -69,12 +69,15 @@ const kw = (j: Record<string, string>, model: string, method: string, args: unkn
 
 const esc = (s: string) => s.replace(/([\\%_])/g, '\\$1');
 
-async function createPO(j: Record<string, string>, tag: string, vendor: string, rows: [string, number][], ref = '') {
+async function createPO(j: Record<string, string>, tag: string, vendor: string, rows: [string, number, string, string][], ref = '') {
   // v22: independent lookups run in parallel (they used to run one after another)
   const dgFields = ['picking_type_id', 'operation_type', 'company_id', 'currency_id', 'user_id', 'priority', 'flag_order_source', 'discount_type', 'wasfaty_order_type', 'state_a', 'temp'];
-  const codes = rows.map((r) => r[0]);
+  const codes = [...new Set(rows.map((r) => r[0]))];
   const chunks: string[][] = [];
   for (let i = 0; i < codes.length; i += 200) chunks.push(codes.slice(i, i + 200));
+  // v28: does this Odoo have the custom batch/expiry fields on purchase lines? (read-only metadata call)
+  let lotT = '', expT = '';
+  try { const fg: any = await kw(j, 'purchase.order.line', 'fields_get', [['ph_lot', 'ph_expiration_date']], { attributes: ['type'] }); lotT = fg && fg.ph_lot ? String(fg.ph_lot.type) : ''; expT = fg && fg.ph_expiration_date ? String(fg.ph_expiration_date.type) : ''; } catch (_e) { /* fall back to the line description */ }
   const [ex, ps, dg, prChunks]: [any[], any[], any, any[][]] = await Promise.all([
     // already created for this job? (safe retry)
     kw(j, 'purchase.order', 'search_read', [[['origin', '=', tag]]], { fields: ['name', 'state'], limit: 1 }),
@@ -121,14 +124,15 @@ async function createPO(j: Record<string, string>, tag: string, vendor: string, 
     const a = rate.get(cur), b = rate.get(orderCur);
     return a && b ? price * b / a : price;
   };
-  const price = new Map<number, number>();
+  const price = new Map<string, number>();
   for (const [c, q] of rows) {
     const p = byCode.get(c)![0];
+    if (price.has(p.id + '|' + q)) continue;
     const ok = sellers.filter((x) => ((x.product_id && x.product_id[0] === p.id) || (!x.product_id && x.product_tmpl_id && x.product_tmpl_id[0] === p.product_tmpl_id[0]))
       && (!x.date_start || x.date_start <= today) && (!x.date_end || x.date_end >= today) && Number(x.min_qty || 0) <= q);
     if (ok.length) {
       ok.sort((a, b) => a.price - b.price);
-      price.set(p.id, Math.round(toOrder(Number(ok[0].price), ok[0].currency_id ? ok[0].currency_id[0] : 0) * 1e6) / 1e6);
+      price.set(p.id + '|' + q, Math.round(toOrder(Number(ok[0].price), ok[0].currency_id ? ok[0].currency_id[0] : 0) * 1e6) / 1e6);
       continue;
     }
     let cost = Number(p.standard_price || 0);
@@ -137,11 +141,18 @@ async function createPO(j: Record<string, string>, tag: string, vendor: string, 
       if (f1 && f2) cost = cost * f1 / f2;
     }
     if (cost && companyCur && orderCur && companyCur !== orderCur) cost = toOrder(cost, companyCur);
-    price.set(p.id, Math.round(cost * 1e6) / 1e6);
+    price.set(p.id + '|' + q, Math.round(cost * 1e6) / 1e6);
   }
-  const lines = rows.map(([c, q]) => {
+  const lines = rows.map(([c, q, b, e]) => {
     const p = byCode.get(c)![0];
-    return [0, 0, { product_id: p.id, name: p.display_name, product_qty: q, product_uom: p.uom_po_id[0], price_unit: price.get(p.id) || 0 }];
+    const v: Record<string, unknown> = { product_id: p.id, name: p.display_name, product_qty: q, product_uom: p.uom_po_id[0], price_unit: price.get(p.id + '|' + q) || 0 };
+    if (b || e) {
+      const notes: string[] = [];
+      if (b) { if (lotT === 'char' || lotT === 'text') v.ph_lot = b; else notes.push('Batch: ' + b); }
+      if (e) { if (expT === 'date') v.ph_expiration_date = e; else if (expT === 'datetime') v.ph_expiration_date = e + ' 00:00:00'; else notes.push('Exp: ' + e); }
+      if (notes.length) v.name = p.display_name + '\n' + notes.join(' | ');
+    }
+    return [0, 0, v];
   });
   const vals: Record<string, unknown> = {};
   if (dg && typeof dg === 'object') for (const [k, v] of Object.entries(dg)) if (v !== null && v !== false) vals[k] = v;
@@ -196,9 +207,9 @@ Deno.serve(async (req: Request) => {
   if (job.status === 'canceled') return out({ error: 'الطلب اتلغى', canceled: true }, 409);
   const vendor = String(job.payload && job.payload.vendor || '').trim();
   const ref = String(job.payload && job.payload.ref || '').trim().slice(0, 200);
-  const rows: [string, number][] = Array.isArray(job.payload && job.payload.rows) ? job.payload.rows.map((r: any) => [String(r[0]).trim(), Number(r[1])]) : [];
+  const rows: [string, number, string, string][] = Array.isArray(job.payload && job.payload.rows) ? job.payload.rows.map((r: any) => [String(r[0]).trim(), Number(r[1]), String(r[2] || '').trim().slice(0, 100), /^\d{4}-\d{2}-\d{2}$/.test(String(r[3] || '').trim()) ? String(r[3]).trim() : '']) : [];
   if (!vendor || !rows.length || rows.length > 3000 || rows.some((r) => !r[0] || !(r[1] > 0))) return out({ error: 'بيانات الطلب غلط' }, 400);
-  if (new Set(rows.map((r) => r[0])).size !== rows.length) return out({ error: 'في كود متكرر في الطلب' }, 400);
+  if (new Set(rows.map((r) => r[0] + '|' + r[2] + '|' + r[3])).size !== rows.length) return out({ error: 'في سطر متكرر (نفس الكود والباتش والانتهاء) في الطلب' }, 400);
   const svc = { apikey: key, authorization: 'Bearer ' + key, 'content-type': 'application/json', prefer: 'return=representation' };
   const setJob = (b: Record<string, unknown>, extra = '') => fetch(url + '/rest/v1/vita_jobs?id=eq.' + jobId + extra, { method: 'PATCH', headers: svc, body: JSON.stringify({ ...b, updated_at: new Date().toISOString() }) });
   const stale = new Date(Date.now() - 5 * 60 * 1000).toISOString();
