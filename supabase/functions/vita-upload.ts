@@ -8,13 +8,13 @@ const CORS = {
   'access-control-allow-headers': 'authorization, apikey, content-type, x-client-info',
   'access-control-allow-methods': 'POST, OPTIONS',
 };
-const out = (o: unknown, s = 200) => new Response(JSON.stringify(typeof o === 'object' && o !== null ? { v: 'v24b', ...o } : o), { status: s, headers: { ...CORS, 'content-type': 'application/json' } });
+const out = (o: unknown, s = 200) => new Response(JSON.stringify(typeof o === 'object' && o !== null ? { v: 'v24c', ...o } : o), { status: s, headers: { ...CORS, 'content-type': 'application/json' } });
 class Fail extends Error {}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // v24: 15s per Odoo call, so the whole run stays well under the Supabase wall-clock limit
 const T = () => AbortSignal.timeout(15000);
 // v24b: version marker - shows in the job result text so the tracking screen proves which version ran
-const VER = 'v24b';
+const VER = 'v24c';
 
 function jar(res: Response, j: Record<string, string>) {
   const sc: string[] = (res.headers as any).getSetCookie ? (res.headers as any).getSetCookie() : [];
@@ -203,8 +203,12 @@ Deno.serve(async (req: Request) => {
   const setJob = (b: Record<string, unknown>, extra = '') => fetch(url + '/rest/v1/vita_jobs?id=eq.' + jobId + extra, { method: 'PATCH', headers: svc, body: JSON.stringify({ ...b, updated_at: new Date().toISOString() }) });
   const stale = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const cl = await setJob({ status: 'running', result: null }, '&or=' + encodeURIComponent('(status.in.(queued,failed),and(status.eq.running,updated_at.lt.' + stale + '))'));
-  const cj: any = await cl.json().catch(() => null);
-  if (!Array.isArray(cj) || !cj.length) return out({ error: 'الطلب شغال دلوقتي، استنى.' }, 409);
+  const clTxt = await cl.text().catch(() => '');
+  let cj: any = null; try { cj = JSON.parse(clTxt); } catch (_e) { cj = null; }
+  if (!Array.isArray(cj) || !cj.length) {
+    if (!cl.ok || !Array.isArray(cj)) return out({ error: 'تعذر حجز الطلب (' + cl.status + '): ' + clTxt.slice(0, 300) + ' · ' + VER, claim_status: cl.status }, 500);
+    return out({ error: 'الطلب شغال دلوقتي، استنى.' }, 409);
+  }
   try {
     const j = await odooLogin(login, password);
     // v22b: honor a cancel that landed while we were claiming the job / logging in. Checked right before
