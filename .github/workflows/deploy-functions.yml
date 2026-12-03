@@ -31,6 +31,18 @@ jobs:
             echo "::error::Token rejected or has no access to this project (HTTP $code). Make a new token at supabase.com/dashboard/account/tokens and update the secret."
             exit 1
           fi
+      - name: Arrange the function folder the way Supabase expects (supabase/functions/vita-upload/index.ts)
+        run: |
+          if [ ! -f supabase/functions/vita-upload/index.ts ]; then
+            if [ -f supabase/functions/vita-upload.ts ]; then
+              mkdir -p supabase/functions/vita-upload
+              cp supabase/functions/vita-upload.ts supabase/functions/vita-upload/index.ts
+            else
+              echo "::error::vita-upload code not found. Expected supabase/functions/vita-upload.ts or supabase/functions/vita-upload/index.ts"
+              exit 1
+            fi
+          fi
+          find supabase -type f | sort
       - name: Deploy vita-upload
         run: supabase functions deploy vita-upload --remote=$PROJECT_REF --use-api --yes --debug
       - name: Show which version is live
